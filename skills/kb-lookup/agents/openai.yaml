@@ -1,0 +1,6 @@
+interface:
+  display_name: "KB 활용"
+  short_description: "이전 결정·구현·실험·실패의 근거를 별도 작업자로 탐색"
+  default_prompt: "$kb-lookup 스킬로 이번 작업에 필요한 이전 결정과 구현 근거를 찾아줘."
+policy:
+  allow_implicit_invocation: true

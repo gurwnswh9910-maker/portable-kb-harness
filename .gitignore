@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.codex/
+.env
+.env.*
+runtime.json
+local-scope.json
+*.sqlite*
