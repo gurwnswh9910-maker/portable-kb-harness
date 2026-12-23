@@ -51,6 +51,8 @@ def prepare(root,cfg,state,job,batch,watermark,con,batch_mode='normal'):
                'artifact_candidates':list(artifacts.values())[:100], 'artifact_coverage':coverage})
     # An inventory is a navigation aid, not every document's full content.
     extra_rules = (
+        ' Replayed older turns must not roll back later decisions. Match each claim by user, scope and sequence; '
+        'retain still-current decisions, mark historical findings as dated, omit duplicate edits. '
         ' Keep active KB notes concise and current-state focused (decisions, verified results, open tasks). '
         'When a new user decision supersedes prior rules/designs, move the superseded legacy body to '
         '99_과거/<topic>_YYYY-MM-DD.md (status: archived, unique id) and keep only a 1-line pointer link '
@@ -83,7 +85,7 @@ def prepare(root,cfg,state,job,batch,watermark,con,batch_mode='normal'):
         'follow next_page start_line/start_char for that turn, and query earlier history only when needed. '
         'Inspect unresolved sources only when relevant; unrelated failures do not require this batch to be blocked. '
         'Return JSON edits. Summary <=1400 characters. No model or external research calls. '
-        'Include evidence for summary claims: project-relative path, exact quote from a source '
+        'Use at most 12 evidence entries total, each quote <=2000 and claim <=1000 characters. Include evidence for summary claims: project-relative path, exact quote from a source '
         'you actually read, and claim it supports. Do not cite your proposed edit as its own evidence. '
         'If blocked or evidence was not read, leave evidence empty and explain the gap. '
         'The original chat leaves records and deliverables freely; you author and maintain the KB. '
@@ -139,11 +141,16 @@ def recover(con,root,cfg,state):
             fail_job(con,row['id'],ConnectionError('Interrupted before a saved apply plan; captured batch retained'))
 
 
-def run(root):
+def review_budget(cfg, stop_at=None):
+    limit = max(10, min(600, int(cfg.get('timeout',600))))
+    return limit if stop_at is None else min(limit, max(0, int(stop_at-time.monotonic())))
+
+
+def run(root, stop_at=None):
     from runtime_slots import RuntimeSlot,SlotUnavailable
     from rpc import RPC
     from kb_structure import inspect_changes
-    from intake_compactor import compress_turns_stage1
+    from intake_compactor import compress_turns_stage1, STAGE1_CHUNK_TURNS
     from artifact_registry import candidates
     root,cfg=k.project(str(root))
     if cfg.get('enabled',True) is False:return 0
@@ -180,7 +187,8 @@ def run(root):
                     batch=json.loads(retry['batch']);job=retry['id']
                 else:
                     batch, batch_mode = choose_batch(con,cfg.get('review_batch_turns',MAX_BATCH_TURNS),
-                                                     settle_seconds=cfg.get('settle_seconds',SETTLE_SECONDS))
+                                                     settle_seconds=cfg.get('settle_seconds',SETTLE_SECONDS),
+                                                     retry_priority_after=cfg.get('retry_priority_after',900))
                     if not batch:return 0
                     job=uuid.uuid4().hex
                 # Nonblocking admission: busy jobs stay as data, not idle processes.
@@ -205,9 +213,9 @@ def run(root):
                         artifacts_by_seq[item['seq']] = candidates(root, before, after, kb=cfg['kb'], max_candidates=20, referenced_paths=refs)
 
                     config=k.child_config()
-                    config['model']=cfg.get('intake_model') or cfg.get('review_model') or 'gpt-6.2-sol'
+                    config['model']=cfg.get('intake_model') or cfg.get('review_model') or 'gpt-6.3-astra'
                     config['model_reasoning_effort']=cfg.get('intake_reasoning_effort') or cfg.get('review_reasoning_effort') or 'medium'
-                    budget=max(10,min(480,int(cfg.get('timeout',420))))
+                    budget=review_budget(cfg, stop_at)
 
                     explosive_mode = (batch_mode == 'explosive_single')
                     # Focused review: Stage 1 also names each turn's target document, then one model
@@ -222,12 +230,19 @@ def run(root):
                     need_stage1 = [r for r in batch if explosive_mode or not r.get('intake_card')
                                    or (focused and 'target_docs' not in str(r.get('intake_card')))]
                     if need_stage1:
+                        # Each chunk starts a fresh RPC timer. Keep their sum inside the OS pass.
+                        chunk_limit=min(150,budget)
+                        if stop_at is not None:
+                            chunks=(len(need_stage1)+STAGE1_CHUNK_TURNS-1)//STAGE1_CHUNK_TURNS
+                            chunk_limit=min(chunk_limit,int((stop_at-time.monotonic()-45)/chunks))
+                            if chunk_limit<10:
+                                raise TimeoutError('Insufficient scheduled time for intake')
                         with (state/'app-server.log').open('a',encoding='utf-8') as log:
-                            stage1_rpc = RPC(log, config, timeout=min(150, budget), kind='maintenance', slot=slot)
+                            stage1_rpc = RPC(log, config, timeout=chunk_limit, kind='maintenance', slot=slot)
                             try:
                                 cards, stage1_usage = compress_turns_stage1(
                                     stage1_rpc, root, need_stage1, artifacts_by_seq=artifacts_by_seq,
-                                    explosive_mode=explosive_mode, timeout=min(150, budget), catalog=kb_catalog
+                                    explosive_mode=explosive_mode, timeout=chunk_limit, catalog=kb_catalog
                                 )
                             finally:
                                 stage1_rpc.close()
@@ -291,16 +306,22 @@ def run(root):
                     watermark=max(r['seq'] for r in record_batch)
                     bases,folder,prompt=prepare(root,cfg,state,job,record_batch,watermark,con,batch_mode=batch_mode)
                     config=k.child_config()
-                    config['model']=cfg.get('review_model') or 'gpt-6.2-sol'
+                    config['model']=cfg.get('review_model') or 'gpt-6.3-astra'
                     config['model_reasoning_effort']=cfg.get('review_reasoning_effort') or 'medium'
+                    budget=review_budget(cfg, stop_at)
+                    if budget < 10:
+                        raise TimeoutError('Scheduled pass has insufficient time for pre-apply review')
                     if focused:
                         from focused_review import review_groups
                         job_input=(folder/'input.json').relative_to(root).as_posix()
                         with (state/'app-server.log').open('a',encoding='utf-8') as log:
                             rpc=RPC(log,config,timeout=budget,kind='maintenance',slot=slot)
-                            report,leftovers,group_usage=review_groups(rpc,root,cfg,job_input,record_batch,bases,budget)
-                            write_json(folder/'usage.json',{'mode':'focused','groups':group_usage,'leftovers':leftovers,
+                            report,leftovers,requeue,group_usage=review_groups(rpc,root,cfg,job_input,record_batch,bases,budget,stop_at=stop_at)
+                            write_json(folder/'usage.json',{'mode':'focused','groups':group_usage,'leftovers':leftovers,'requeue':requeue,
                                 'model':config['model'],'reasoning_effort':config['model_reasoning_effort'],'skipped':len(skipped)})
+                        if requeue:
+                            with con:
+                                con.executemany("UPDATE turns SET status='pending',job_id=NULL WHERE seq=?",[(s,) for s in requeue])
                         if leftovers:
                             with con:
                                 con.executemany("UPDATE turns SET status='pending',job_id=NULL,intake_action='record_agentic' WHERE seq=?",

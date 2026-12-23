@@ -133,11 +133,15 @@ def settled_sessions(con, now_ts, settle_seconds=SETTLE_SECONDS, max_wait=SETTLE
     return ready
 
 
-def choose_batch(con,max_turns=MAX_BATCH_TURNS, now_ts=None, settle_seconds=SETTLE_SECONDS):
+def choose_batch(con,max_turns=MAX_BATCH_TURNS, now_ts=None, settle_seconds=SETTLE_SECONDS, retry_priority_after=None):
     if type(max_turns) is not int or not 1<=max_turns<=MAX_BATCH_TURNS:
         raise ValueError(f'review_batch_turns must be an integer from 1 to {MAX_BATCH_TURNS}')
     now_ts = time.time() if now_ts is None else now_ts
-    # 1. Normal turns first (never mixed with exploded turns)
+    # An overdue retry owns one bounded pass, without mixing it into new work.
+    if retry_priority_after is not None:
+        retry = retry_batch(con, now_ts - max(0, int(retry_priority_after)))
+        if retry[0]:
+            return retry[0][:min(2,max_turns)], retry[1]
     batch=[];size=2
     ready=settled_sessions(con, now_ts, settle_seconds)
     agentic=None
@@ -161,7 +165,10 @@ def choose_batch(con,max_turns=MAX_BATCH_TURNS, now_ts=None, settle_seconds=SETT
     if batch:
         return batch, 'normal'
 
-    # 2. Exploded turns (tagged & governed by failure_ledger strategy)
+    return retry_batch(con, now_ts)
+
+
+def retry_batch(con, now_ts):
     exp_rows = con.execute(
         "SELECT * FROM turns WHERE status='exploded' AND job_id IS NULL AND next_retry_at<=? ORDER BY seq LIMIT 16",
         (now_ts,)
@@ -406,7 +413,8 @@ def tick():
                         root,cfg=k.project(row['root'])
                         if cfg.get('enabled',True) is False:detail='project disabled'
                         else:
-                            result=k.run_worker(root)
+                            # Leave time for journal writes before the 12-minute OS stop.
+                            result=k.run_worker(root, stop_at=started+665)
                             detail='completed pass' if result==0 else 'attention required'
                     except Exception as exc:detail=type(exc).__name__+': '+str(exc)[:700]
                     with con:con.execute('UPDATE projects SET last_run=?,detail=? WHERE root=?',(time.time(),detail,row['root']))

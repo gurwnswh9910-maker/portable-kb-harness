@@ -70,13 +70,13 @@ def check_freshness(root, cfg, con=None, max_ms=90):
             cols = {r[1] for r in con.execute('PRAGMA table_info(turns)')}
             agent_expr = "COALESCE(source_agent,'codex')" if 'source_agent' in cols else "'codex'"
             row = con.execute(
-                "SELECT COUNT(*) FROM turns WHERE status IN ('pending','interrupted','exploded','reviewing')"
+                "SELECT COUNT(*) FROM turns WHERE status IN ('pending','interrupted','exploded','reviewing','queued','failed')"
             ).fetchone()
             pending_count = int(row[0]) if row else 0
             if pending_count > 0:
                 rows = con.execute(
                     f"SELECT {agent_expr} AS agent, prompt FROM turns "
-                    "WHERE status IN ('pending','interrupted','exploded','reviewing') "
+                    "WHERE status IN ('pending','interrupted','exploded','reviewing','queued','failed') "
                     "ORDER BY seq DESC LIMIT 3"
                 ).fetchall()
                 for r in rows:
@@ -188,6 +188,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--root', default='')
     parser.add_argument('--json', action='store_true')
+    parser.add_argument('--registered', action='store_true',
+                        help='Claude hooks: use the registered project containing cwd; never create state elsewhere')
     args = parser.parse_args()
     root_arg = args.root
     if not root_arg:
@@ -205,6 +207,14 @@ def main():
         sys.path.insert(0, here)
     import kb_hooks as k
     try:
+        if args.registered:
+            from multi_agent_intake import registered_root
+            found = registered_root(root_arg)
+            if not found:
+                if args.json:
+                    print(json.dumps({'alert': ''}, ensure_ascii=False))
+                return
+            root_arg = found
         root, cfg = k.project(root_arg)
         con, _ = k.database(root)
         try:

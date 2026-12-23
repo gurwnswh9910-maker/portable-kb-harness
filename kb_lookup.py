@@ -83,7 +83,7 @@ def lookup(root, request, timeout=None, *, preload_chars=None):
     client = None
     budget = max(10,min(300,int(timeout if timeout is not None else cfg.get('context_timeout',120))))
     config = child_config()
-    config.update(model=cfg.get('context_model','gpt-6.2-sol'),
+    config.update(model=cfg.get('context_model','gpt-6.3-astra'),
                   model_reasoning_effort=cfg.get('context_reasoning_effort','medium'))
     run = {'status':'running','pid':os.getpid(),'started_at':time.time(),
            'request_sha256':hashlib.sha256(json.dumps(request,ensure_ascii=False,sort_keys=True).encode()).hexdigest(),

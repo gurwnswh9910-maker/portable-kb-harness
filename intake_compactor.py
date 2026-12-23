@@ -1,4 +1,4 @@
-"""Stage 1 lightweight turn digest extraction and gpt-6.2-sol compaction gate."""
+"""Stage 1 lightweight turn digest extraction and gpt-6.3-astra compaction gate."""
 from __future__ import annotations
 import json
 from pathlib import Path
@@ -86,64 +86,17 @@ def extract_turn_context(transcript_path, session, turn, prompt, answer, explosi
         try:
             lines = _open_transcript_lines(transcript_path)
             sess_str = str(session)
-            if sess_str.startswith('claude:'):
-                # Claude Code jsonl format
-                target_line = int(str(turn).split('claude-line-')[-1]) if 'claude-line-' in str(turn) else None
-                all_users = []
-                recent_tools = []
-                for idx, raw_line in enumerate(lines, 1):
-                    if not raw_line.strip():
-                        continue
-                    try:
-                        obj = json.loads(raw_line)
-                    except ValueError:
-                        continue
-                    rtype = obj.get('type')
-                    msg = obj.get('message') or {}
-                    content = msg.get('content')
-                    if rtype == 'user' and not obj.get('isMeta'):
-                        txt = content if isinstance(content, str) else '\n'.join(
-                            b.get('text', '') for b in (content or []) if isinstance(b, dict) and b.get('type') == 'text'
-                        )
-                        if txt and (target_line is None or idx < target_line):
-                            all_users.append(strip_noise(txt, prior_limit))
-                    elif rtype == 'assistant' and isinstance(content, list):
-                        for b in content:
-                            if isinstance(b, dict) and b.get('type') == 'tool_use':
-                                recent_tools.append(f"{b.get('name')}: {json.dumps(b.get('input') or {}, ensure_ascii=False)[:180]}")
-                    if target_line is not None and idx >= target_line:
-                        break
-                prior_users = all_users[-3:-1] if len(all_users) >= 2 else []
-                tools_used = recent_tools[-20:]
-            elif sess_str.startswith('antigravity:'):
-                # Antigravity brain transcript.jsonl format
-                target_step = int(str(turn).split('ag-step-')[-1]) if 'ag-step-' in str(turn) else None
-                all_users = []
-                turn_tools = []
-                for raw_line in lines:
-                    if not raw_line.strip():
-                        continue
-                    try:
-                        obj = json.loads(raw_line)
-                    except ValueError:
-                        continue
-                    step_idx = obj.get('step_index', -1)
-                    otype = obj.get('type')
-                    if otype == 'USER_INPUT' and obj.get('status') == 'DONE':
-                        raw_u = obj.get('content', '')
-                        m = re.search(r'<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>', raw_u, re.S)
-                        txt = m.group(1).strip() if m else raw_u
-                        if target_step is None or step_idx < target_step:
-                            all_users.append(strip_noise(txt, prior_limit))
-                            turn_tools = []
-                    elif otype == 'PLANNER_RESPONSE' and obj.get('status') == 'DONE':
-                        for tc in (obj.get('tool_calls') or []):
-                            if isinstance(tc, dict):
-                                turn_tools.append(f"{tc.get('name')}: {json.dumps(tc.get('arguments') or {}, ensure_ascii=False)[:180]}")
-                    if target_step is not None and step_idx >= target_step:
-                        break
-                prior_users = all_users[-3:-1] if len(all_users) >= 2 else []
-                tools_used = turn_tools[:20]
+            if sess_str.startswith(('claude:', 'antigravity:')):
+                # Same turn boundaries the intake used (merged follow-ups, skipped commands).
+                from multi_agent_intake import scan_claude, scan_antigravity
+                if sess_str.startswith('claude:'):
+                    ext_turns = scan_claude(transcript_path, 0, idle=0)[0]
+                else:
+                    ext_turns = scan_antigravity(transcript_path, idle=0)
+                pos = next((i for i, x in enumerate(ext_turns) if x['id'] == str(turn)), None)
+                if pos is not None:
+                    prior_users = [strip_noise(x['prompt'], prior_limit) for x in ext_turns[max(0, pos - 2):pos]]
+                    tools_used = ext_turns[pos]['tools'][:20]
             else:
                 current_turn = None
                 valid_session = False
@@ -278,7 +231,8 @@ def compress_turns_stage1(rpc, cwd, items, artifacts_by_seq=None, explosive_mode
                 'target_docs': [],
             }
             continue
-        if not explosive_mode and rule_skip(digest_obj, len(artifacts_by_seq.get(row['seq'], []))):
+        # The rule gate belongs to focused review (catalog given); agentic projects keep the old intake.
+        if catalog and not explosive_mode and rule_skip(digest_obj, len(artifacts_by_seq.get(row['seq'], []))):
             cards[row['seq']] = {
                 'seq': row['seq'], 'action': 'skip', 'topic': 'short-exchange',
                 'intent_context': '', 'processing_context': '', 'user_quotes': [],
@@ -303,7 +257,7 @@ def compress_turns_stage1(rpc, cwd, items, artifacts_by_seq=None, explosive_mode
         return cards, None
 
     instructions = (
-        'You are Stage 1 KB Intake Compactor (gpt-6.2-sol). '
+        'You are Stage 1 KB Intake Compactor (gpt-6.3-astra). '
         'For each turn in the input array, decide whether it should be skipped or recorded into the project KB, '
         'and compress the context so Stage 2 KB Maintenance avoids misjudgments.\n'
         'Rules:\n'

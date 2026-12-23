@@ -9,11 +9,12 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
 
-VERSION = '2.0.0-rc.4'
+VERSION = '2.0.0-rc.5'
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0,str(HERE))  # hooks.json uses runpy, which does not add the script directory.
@@ -33,9 +34,16 @@ def digest(data):
 
 def write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
-    temp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding='utf-8')
-    os.replace(temp, path)
+    # Keep temporary names short even in deeply nested Windows job directories.
+    temp = tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
+                                       prefix='.kb-', suffix='.tmp', delete=False)
+    try:
+        with temp:
+            json.dump(value, temp, ensure_ascii=False, indent=2)
+        os.replace(temp.name, path)
+    except BaseException:
+        Path(temp.name).unlink(missing_ok=True)
+        raise
 
 
 def safe_path(root, rel):
@@ -252,7 +260,7 @@ def schema():
         'path': {'type': 'string'}, 'quote': {'type': 'string'}, 'claim': {'type': 'string'}},
         'required': ['path', 'quote', 'claim'], 'additionalProperties': False}
     return {'type': 'object', 'properties': {
-        'evidence': {'type': 'array', 'items': evidence},
+        'evidence': {'type': 'array', 'items': evidence, 'maxItems': 12},
         'artifact_decisions': decision_schema(),
         'status': {'type': 'string', 'enum': ['updated', 'no_change', 'blocked']},
         'summary': {'type': 'string'}, 'important': {'type': 'boolean'},
@@ -278,7 +286,7 @@ def validate_report(report, root, kb, bases):
             raise ValueError('Invalid report list')
     evidence = report.get('evidence', [])
     if not isinstance(evidence, list) or len(evidence) > 12:
-        raise ValueError('Invalid evidence list')
+        raise ValueError('Invalid evidence list: provide an array of at most 12 entries total')
     for item in evidence:
         if (not isinstance(item, dict) or set(item) != {'path','quote','claim'} or
                 not all(isinstance(v,str) for v in item.values()) or
@@ -515,9 +523,9 @@ def recover_open(con, max_rows=64, max_bytes=8_000_000, max_seconds=1.0):
     return {'scanned':scanned,'recovered':recovered,'bytes':used,'more':more}
 
 
-def run_worker(root):
+def run_worker(root, stop_at=None):
     from warehouse_worker import run
-    return run(root)
+    return run(root, stop_at=stop_at)
 
 
 def spawn(root, state):
@@ -638,7 +646,7 @@ def handle(data, launch=True):
                 f'① 기본(2초): {cfg["kb"]}/RECALL_INDEX.md와 {cfg["kb"]}/00_인덱스.md를 직접 읽어 의미 매칭 후 필요한 현재 문서 1~3개 열람(99_과거/ 제외), '
                 '② 보완(0.2초): 키워드·미반영 원문은 kb.py search 또는 search_chats.py, '
                 f'③ 심층 폴백: 광범위 탐색이 필요할 때만 $kb-lookup({skill}) 또는 서브에이전트 사용. '
-                '현재 사용자 지시와 정정을 우선한다. 완료된 작업의 KB 압축·적재는 별도 6.2-sol(medium) 종료 작업이 맡는다.' + ('\n' + fresh if fresh else '')}}
+                '현재 사용자 지시와 정정을 우선한다. 완료된 대화는 종료 훅이 수집하고 프로젝트 설정에 따라 주기적으로 검토·반영한다.' + ('\n' + fresh if fresh else '')}}
         if event in ('Stop','Interrupt'):
             turn = data.get('turn_id')
             if not turn:

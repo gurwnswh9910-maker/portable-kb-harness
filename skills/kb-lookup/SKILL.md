@@ -1,6 +1,6 @@
 ---
 name: kb-lookup
-description: 이전 결정·기존 구현·실험 결과·실패 이력이 현재 작업의 판단에 영향을 줄 때, 별도 6.2 SOL Light 작업자에게 프로젝트 KB 탐색을 맡겨 필요한 근거와 원문 진입점을 받는다.
+description: 이전 결정·기존 구현·실험 결과·실패 이력이 현재 작업의 판단에 영향을 줄 때, 별도 조회 작업자에게 프로젝트 KB 탐색을 맡겨 필요한 근거와 원문 진입점을 받는다.
 ---
 
 # KB 활용 (3단 심층 폴백 전용)
@@ -20,7 +20,7 @@ python <SKILL_DIRECTORY>/scripts/lookup.py --root <PROJECT_ROOT> --request <REQU
 
 Windows에서는 한글과 유니코드 근거가 파이프 출력에서도 전달되도록 이 조회를 실행할 셸에서 `$env:PYTHONIOENCODING = "utf-8"`를 설정하고 출력을 UTF-8로 읽는다. cp949 출력 오류가 발생하면 실행 폴더의 `result.json`에서 완료 여부를 확인하고, 완료된 경우 `packet.md`를 UTF-8로 읽는다.
 
-Windows는 사용 가능한 Python, macOS/Linux는 필요하면 `python3`를 쓴다. 로그인된 Codex와 현재 설치 런타임을 사용하며 별도 API 키는 요구하지 않는다. 탐색 기본 모델은 `gpt-6.2-sol`, 추론은 `medium`다. 프로젝트 설정의 `context_model`, `context_reasoning_effort`, `context_timeout`을 존중한다. 약 30초는 과거 실험 관측이며 보장 시간이 아니다.
+Windows는 사용 가능한 Python, macOS/Linux는 필요하면 `python3`를 쓴다. 로그인된 Codex와 현재 설치 런타임을 사용하며 별도 API 키는 요구하지 않는다. 탐색 기본 모델은 `gpt-6.3-astra`, 추론은 `medium`다. 프로젝트 설정의 `context_model`, `context_reasoning_effort`, `context_timeout`을 존중한다. 약 30초는 과거 실험 관측이며 보장 시간이 아니다.
 
 주기 기록 전의 대화도 제한된 원문 스냅샷으로 검색할 수 있다. `Unprocessed conversation evidence`는 정식 KB 정책이 아니며 session/turn, 사용자·assistant, 처리 상태를 구분한다. 제안을 채택으로, 중단된 작업을 완료로 바꾸지 않는다. 반환 범위가 불완전하거나 관련 근거가 없으면 결정이 존재하지 않는다고 결론 내리지 않는다. 여러 파일의 KB 저장이 중단된 상태에서는 조회가 실패할 수 있으며 복구 상태부터 확인한다.
 
